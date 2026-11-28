@@ -14,3 +14,10 @@ test("CLAUDE.md holds the resume steps: add amone-core first, then status.js, ne
     assert.ok(t.includes(w), `CLAUDE.md must mention ${w}`);
   }
 });
+
+// 2026-11-29 よしひろさん「前の案件の続きをお願いと言わなくても続けれるように」
+test("the first reply in a new window checks the open cases whatever the first message says", () => {
+  for (const w of ["新しい枠の最初の返事", "最初のひと言が何でも", "新しい頼みごとがあれば、そちらを先", "1行だけ添える"]) {
+    assert.ok(t.includes(w), `CLAUDE.md must mention ${w}`);
+  }
+});

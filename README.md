@@ -44,9 +44,9 @@ amone-core commit) and its one-line-per-project registration in amone-core's `co
 
 | 相手・用途 | GitHub 側の入口と扱い |
 | --- | --- |
-| モネ | [Issue #44](../../issues/44) が起動専用。ラベルはワークフローだけが操作します。 |
-| アムWork | [PR #25](../../pull/25) に専用の会話合図。対象の個別委任と一意性が必要です。従来の作業受付とは別経路です。 |
-| アムドット | [PR #42](../../pull/42) に専用の合図。公開の起動札のみ。 |
+| モネ | [Issue #44](https://github.com/amukutsurogiwork-oss/ai-collab-sandbox/issues/44) が起動専用。ラベルはワークフローだけが操作します。 |
+| アムWork | [PR #25](https://github.com/amukutsurogiwork-oss/ai-collab-sandbox/pull/25) に専用の会話合図。対象の個別委任と一意性が必要です。従来の作業受付とは別経路です。 |
+| アムドット | [PR #42](https://github.com/amukutsurogiwork-oss/ai-collab-sandbox/pull/42) に専用の合図。公開の起動札のみ。 |
 | アムChat | このリポジトリには一般会話用の実証済みの扉はありません。現在の手段は AMANELIA 側の正本で確認します。 |
 | アムCodex | レビューは既存の個別に委任された対象 PR で扱います。一般会話の起動とは分けます。 |
 | リア | このリポジトリには実証済みの起動先はありません。現在の手段は AMANELIA 側の正本で確認します。 |

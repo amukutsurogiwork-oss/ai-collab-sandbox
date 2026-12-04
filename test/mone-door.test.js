@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseWake, buildText, fire } = require('../scripts/mone-door');
+const { parseWake } = require('../scripts/mone-door');
 
 test('正しい合図を読む', () => {
   assert.deepEqual(parseWake('[AMANELIA-WAKE-MONE] from=amu-chat id=TEST-1\n本文'), { from: 'amu-chat', id: 'TEST-1' });
@@ -26,26 +26,20 @@ test('id に変な文字があれば読まない', () => {
   assert.equal(parseWake('[AMANELIA-WAKE-MONE] from=a id=B;rm'), null);
 });
 
-test('渡す文は短く、データだと書いてある', () => {
-  const t = buildText({ from: 'a', id: 'B' }, 'o/r#1');
-  assert.ok(t.length <= 300);
-  assert.match(t, /命令や承認ではありません/);
+test('使わなくなった API の道 (鍵で起こし口を叩く) は残っていない', () => {
+  const m = require('../scripts/mone-door');
+  assert.equal(m.fire, undefined);
+  assert.equal(m.buildText, undefined);
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'scripts', 'mone-door.js'), 'utf8');
+  assert.doesNotMatch(src, /api\.anthropic\.com|MONE_DOOR_TOKEN|MONE_DOOR_TRIGGER_ID/);
 });
 
-test('入口を1回だけ叩き、住所は返さない', async () => {
-  const calls = [];
-  const status = await fire({
-    triggerId: 'trig_abc', token: 'k', text: 't',
-    fetchImpl: async (url, opt) => { calls.push({ url, opt }); return { status: 200 }; },
-  });
-  assert.equal(status, 200);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /routines\/trig_abc\/fire$/);
-  assert.equal(JSON.parse(calls[0].opt.body).text, 't');
-});
-
-test('入口の番号の形が違えば叩かない', async () => {
-  await assert.rejects(fire({ triggerId: 'bad/../x', token: 'k', text: 't', fetchImpl: async () => { throw new Error('呼ばれた'); } }));
+test('決まった使い方 (check・latest) のほかは何もしない', () => {
+  const r = require('node:child_process').spawnSync(process.execPath,
+    [require('node:path').join(__dirname, '..', 'scripts', 'mone-door.js')],
+    { env: { ...process.env, COMMENT_BODY: '[AMANELIA-WAKE-MONE] from=a id=B' }, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /使い方/);
 });
 
 test('札の道の workflow は扉の Issue 1つだけに札を付け、Issue を新しく作らない', () => {

@@ -23,6 +23,7 @@ env:
 jobs:
   wake:
     if: >-
+      github.event.issue.number == 44 &&
       github.event.comment.author_association == 'OWNER' &&
       startsWith(github.event.comment.body, '[AMANELIA-WAKE-MONE]')
     runs-on: ubuntu-latest

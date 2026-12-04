@@ -57,3 +57,10 @@ test('札の道の workflow は扉の Issue 1つだけに札を付け、Issue �
   assert.doesNotMatch(y, /-X POST "?repos\/\$REPO\/issues"?\s/);
   assert.doesNotMatch(y, /gh issue create/);
 });
+
+test('合図は扉の Issue (#44) に書かれたときだけ受け付ける (ほかの所の合図で古い合図を読ませない)', () => {
+  const fs = require('node:fs');
+  const y = fs.readFileSync(require('node:path').join(__dirname, '..', '.github', 'workflows', 'mone-door.yml'), 'utf8');
+  const cond = y.slice(y.indexOf('if: >-'), y.indexOf('runs-on:'));
+  assert.match(cond, /github\.event\.issue\.number == 44/);
+});

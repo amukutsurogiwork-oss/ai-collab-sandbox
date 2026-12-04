@@ -36,7 +36,7 @@ The request router and intake workflow now live in
 This repository keeps only `.github/workflows/collab-intake.yml` (a short file pinned to one
 amone-core commit) and its one-line-per-project registration in amone-core's `collab/registry.json`.
 
-## AMANELIA v2.4: 会話保存と起動の合図
+## AMANELIA: 会話保存と起動の合図
 
 1. 会話・伝言・回答の原文は、AMANELIA の非公開「受信ログ」に保存し、宛先・会話ID・往復番号で照合します。旧「新規会話台帳」には書きません。
 2. 保存を確認してから、相手の確認済みの扉に合図を1回だけ送ります。公開 GitHub には合図だけを置き、本文・回答・実際の会話ID・認証情報・非公開リンクは書きません。公開用の起動札と会話IDは分けます。

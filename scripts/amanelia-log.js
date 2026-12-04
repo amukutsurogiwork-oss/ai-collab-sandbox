@@ -1,6 +1,9 @@
 'use strict';
-// AMANELIA の記録: 扉で起きたモネが、GAS の受け口 (doPost, AMANELIA-V3) へ記録を1件送る。
-// 送り先 (AMANELIA_GAS_URL) と合言葉 (AMANELIA_GAS_TOKEN) は、よしひろさんの非公開の予定タスクの中だけにある。
+// AMANELIA の記録: モネが、GAS の受け口 (doPost, AMANELIA-V3) へ記録を1件送る。
+//   send <id> <ファイル>: 扉で起きたモネの答え (mone-door-…)
+//   chat <id> <ファイル>: ふつうの会話のモネの、1往復のまとめ (mone-chat-…)
+// 送り先 (AMANELIA_GAS_URL) と合言葉 (AMANELIA_GAS_TOKEN) は、よしひろさんの非公開の設定
+// (予定タスク・環境「モネクラウド」の環境変数) の中だけにある。
 // ここ (公開のリポジトリ) にも、ログにも、書かない・出さない。
 const { execFile } = require('child_process');
 const fs = require('fs');
@@ -13,11 +16,14 @@ function jstStamp(now) {
   return t.slice(0, 19).replace(/[-:T]/g, '');
 }
 
-function buildRecord({ wakeId, text, now = new Date() }) {
+const KINDS = { door: 'mone-door', chat: 'mone-chat' };
+
+function buildRecord({ wakeId, text, now = new Date(), kind = 'door' }) {
+  if (!KINDS[kind]) throw new Error('記録の種類が違います');
   if (!/^[A-Za-z0-9._-]{1,80}$/.test(String(wakeId || ''))) throw new Error('合図の id の形が違います');
   if (typeof text !== 'string' || !text.trim()) throw new Error('記録の本文が空です');
   if (text.length > MAX_TEXT) throw new Error(`記録の本文が長すぎます (${MAX_TEXT}字まで)`);
-  const recordId = `mone-door-${wakeId.replace(/\./g, '_')}-${jstStamp(now)}-a`;
+  const recordId = `${KINDS[kind]}-${wakeId.replace(/\./g, '_')}-${jstStamp(now)}-a`;
   return { protocol: 'AMANELIA-V3', recordId, revision: 1, role: 'AI', aiName: AI_NAME, text };
 }
 
@@ -50,11 +56,12 @@ async function send({ url, token, record, post = curlPost }) {
 
 async function main() {
   const [cmd, wakeId, file] = process.argv.slice(2);
-  if (cmd !== 'send' || !wakeId || !file) {
-    console.error('使い方: node scripts/amanelia-log.js send <合図のid> <本文のファイル>');
+  const kind = { send: 'door', chat: 'chat' }[cmd];
+  if (!kind || !wakeId || !file) {
+    console.error('使い方: node scripts/amanelia-log.js send|chat <id> <本文のファイル>');
     process.exitCode = 2; return;
   }
-  const record = buildRecord({ wakeId, text: fs.readFileSync(file, 'utf8') });
+  const record = buildRecord({ wakeId, text: fs.readFileSync(file, 'utf8'), kind });
   const res = await send({ url: process.env.AMANELIA_GAS_URL, token: process.env.AMANELIA_GAS_TOKEN, record });
   console.log(res.ok ? `記録した: ${record.recordId}` : `記録できなかった (返事: ${res.reply})。やり直さずに報告する`);
   if (!res.ok) process.exitCode = 1;

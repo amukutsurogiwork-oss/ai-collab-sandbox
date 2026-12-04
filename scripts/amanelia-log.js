@@ -39,6 +39,8 @@ function curlPost(url, body) {
 }
 
 async function send({ url, token, record, post = curlPost }) {
+  url = typeof url === 'string' ? url.trim() : url;
+  token = typeof token === 'string' ? token.trim() : token;
   if (!checkUrl(url)) throw new Error('送り先が GAS の Web アプリの形ではありません');
   if (!token) throw new Error('合言葉がありません');
   if (record.text.includes(token)) throw new Error('本文に合言葉が入っています。送りません');

@@ -47,7 +47,10 @@ async function fire({ triggerId, token, text, fetchImpl = fetch }) {
 async function main() {
   const body = process.env.COMMENT_BODY || '';
   const wake = parseWake(body);
-  if (!wake) { console.log('合図の形ではないので、何もしません。'); return; }
+  if (!wake) { console.log('合図の形ではないので、何もしません。'); process.exitCode = 1; return; }
+  // 札の道 (いまの道): 形を確かめるだけ。札は workflow が付ける。
+  if (process.argv[2] === 'check') { console.log(`合図: from=${wake.from} id=${wake.id}`); return; }
+  // API の道 (鍵が作れるようになったら使う)
   const where = `${process.env.REPO || ''}#${process.env.ISSUE_NUMBER || ''}`;
   const status = await fire({
     triggerId: process.env.MONE_DOOR_TRIGGER_ID,

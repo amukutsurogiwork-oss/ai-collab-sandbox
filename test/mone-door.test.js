@@ -47,3 +47,13 @@ test('入口を1回だけ叩き、住所は返さない', async () => {
 test('入口の番号の形が違えば叩かない', async () => {
   await assert.rejects(fire({ triggerId: 'bad/../x', token: 'k', text: 't', fetchImpl: async () => { throw new Error('呼ばれた'); } }));
 });
+
+test('札の道の workflow は扉の Issue 1つだけに札を付け、Issue を新しく作らない', () => {
+  const fs = require('node:fs');
+  const y = fs.readFileSync(require('node:path').join(__dirname, '..', '.github', 'workflows', 'mone-door.yml'), 'utf8');
+  assert.match(y, /author_association == 'OWNER'/);
+  assert.match(y, /types: \[created\]/);
+  assert.match(y, /DOOR_ISSUE: '44'/);
+  assert.doesNotMatch(y, /-X POST "?repos\/\$REPO\/issues"?\s/);
+  assert.doesNotMatch(y, /gh issue create/);
+});

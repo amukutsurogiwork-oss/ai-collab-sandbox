@@ -44,7 +44,26 @@ async function fire({ triggerId, token, text, fetchImpl = fetch }) {
   return res.status;
 }
 
+// 扉の Issue のコメントから、持ち主が書いた一番新しい合図を拾う (札の知らせには from/id が入らないため)。
+function pickLatestWake(comments) {
+  let best = null;
+  for (const c of (Array.isArray(comments) ? comments.flat() : [])) {
+    if (!c || c.author_association !== 'OWNER') continue;
+    const w = parseWake(c.body);
+    if (!w) continue;
+    if (!best || String(c.created_at) > best.at) best = { ...w, at: String(c.created_at) };
+  }
+  return best;
+}
+
 async function main() {
+  // 起きたモネ用: gh api ... --paginate --slurp の結果を標準入力で受け取り、一番新しい合図を出す。
+  if (process.argv[2] === 'latest') {
+    const w = pickLatestWake(JSON.parse(require('fs').readFileSync(0, 'utf8') || '[]'));
+    console.log(w ? `合図: from=${w.from} id=${w.id} at=${w.at}` : '合図は見つかりませんでした。');
+    if (!w) process.exitCode = 1;
+    return;
+  }
   const body = process.env.COMMENT_BODY || '';
   const wake = parseWake(body);
   if (!wake) { console.log('合図の形ではないので、何もしません。'); process.exitCode = 1; return; }
@@ -61,5 +80,5 @@ async function main() {
   if (status !== 200) process.exitCode = 1;
 }
 
-module.exports = { MARK, parseWake, buildText, fire };
+module.exports = { MARK, parseWake, buildText, fire, pickLatestWake };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });

@@ -72,3 +72,13 @@ test('扉の一番新しい合図を拾う (持ち主の書き込みだけ・1�
   assert.deepEqual(pickLatestWake(c), { from: 'amu', id: 'NEW-1', at: '2026-12-04T06:10:00Z' });
   assert.equal(pickLatestWake([]), null);
 });
+
+test('送り先と合言葉の前後の空白や改行は取り除いて送る (貼り付けで入りやすいため)', async () => {
+  const calls = [];
+  const rec = buildRecord({ wakeId: 'T-1', text: 'hello' });
+  const res = await send({ url: ` ${URL_OK} \n`, token: ' tok\n', record: rec,
+    post: async (u, body) => { calls.push({ u, body }); return 'OK-V3'; } });
+  assert.equal(res.ok, true);
+  assert.equal(calls[0].u, URL_OK);
+  assert.equal(JSON.parse(calls[0].body).token, 'tok');
+});

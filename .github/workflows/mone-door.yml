@@ -1,0 +1,35 @@
+name: mone-door
+
+# モネの扉: 持ち主のアカウントで書かれた「[AMANELIA-WAKE-MONE]」の合図で、
+# モネを起こす予定タスクの入口を1回だけ叩く。鍵と入口の番号は秘密の設定にだけ置く。
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mone-door
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    if: >-
+      github.event.comment.author_association == 'OWNER' &&
+      startsWith(github.event.comment.body, '[AMANELIA-WAKE-MONE]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: モネを起こす
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          MONE_DOOR_TRIGGER_ID: ${{ secrets.MONE_DOOR_TRIGGER_ID }}
+          MONE_DOOR_TOKEN: ${{ secrets.MONE_DOOR_TOKEN }}
+        run: node scripts/mone-door.js

@@ -82,3 +82,24 @@ test('送り先と合言葉の前後の空白や改行は取り除いて送る (
   assert.equal(calls[0].u, URL_OK);
   assert.equal(JSON.parse(calls[0].body).token, 'tok');
 });
+
+test('ふつうの会話の記録は mone-chat の名前で作る (扉の記録と分ける)', () => {
+  const { buildRecord } = require('../scripts/amanelia-log');
+  const now = new Date('2026-12-04T10:00:00Z');
+  const r = buildRecord({ wakeId: 'CHAT-1', text: 'よしひろさん: こんにちは\nモネ: こんにちは', now, kind: 'chat' });
+  assert.equal(r.recordId, 'mone-chat-CHAT-1-20261204190000-a');
+  assert.equal(r.role, 'AI');
+  assert.equal(buildRecord({ wakeId: 'X', text: 't', now }).recordId, 'mone-door-X-20261204190000-a');
+  assert.throws(() => buildRecord({ wakeId: 'X', text: 't', now, kind: 'other' }));
+});
+
+test('chat の使い方では、鍵がないとき送らずに知らせる', () => {
+  const fs = require('node:fs'); const path = require('node:path'); const os = require('node:os');
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'al-')), 'b.txt');
+  fs.writeFileSync(f, 'テスト');
+  const env = { ...process.env }; delete env.AMANELIA_GAS_URL; delete env.AMANELIA_GAS_TOKEN;
+  const r = require('node:child_process').spawnSync(process.execPath,
+    [path.join(__dirname, '..', 'scripts', 'amanelia-log.js'), 'chat', 'CHAT-1', f], { env, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /送り先/);
+});

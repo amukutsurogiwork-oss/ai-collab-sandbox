@@ -1,17 +1,24 @@
 name: mone-door
 
 # モネの扉: 持ち主のアカウントで書かれた「[AMANELIA-WAKE-MONE]」の合図で、
-# モネを起こす予定タスクの入口を1回だけ叩く。鍵と入口の番号は秘密の設定にだけ置く。
+# 扉の Issue に「wake-mone」の札を付け直す。札が付くと、予定タスク「モネの扉」が
+# GitHub イベント (Issue に札が付いた) で新しいモネを起こす。鍵はいらない。
+# Issue は扉の1つだけを使い、新しく作らない。
 on:
   issue_comment:
     types: [created]
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: mone-door
   cancel-in-progress: false
+
+env:
+  DOOR_ISSUE: '44'
+  DOOR_LABEL: wake-mone
 
 jobs:
   wake:
@@ -25,11 +32,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: モネを起こす
+      - name: 合図の形を確かめる
         env:
           COMMENT_BODY: ${{ github.event.comment.body }}
+        run: node scripts/mone-door.js check
+      - name: 札を付け直す (外してから付ける)
+        env:
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-          MONE_DOOR_TRIGGER_ID: ${{ secrets.MONE_DOOR_TRIGGER_ID }}
-          MONE_DOOR_TOKEN: ${{ secrets.MONE_DOOR_TOKEN }}
-        run: node scripts/mone-door.js
+        run: |
+          gh api -X DELETE "repos/$REPO/issues/$DOOR_ISSUE/labels/$DOOR_LABEL" >/dev/null 2>&1 || true
+          gh api "repos/$REPO/issues/$DOOR_ISSUE/labels" -f "labels[]=$DOOR_LABEL" --jq '.[].name' | grep -qx "$DOOR_LABEL"
+          echo "札を付けました"

@@ -145,7 +145,9 @@ test('照合: 同じ欄が2回・本文の中の引用・起動札の行が2つ�
   assert.equal(flow.matchTicketRow(w, '起動札：M-A｜会話ID：C｜往復：1｜発信元：アムChat｜宛先：モネ｜発信元：アムドット'), 'reject:起動札の行が無い');
   assert.equal(flow.matchTicketRow(w, '【回答原文】\nアムChat の本文\n  起動札：M-A｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ'), 'reject:起動札の行が無い');
   assert.equal(flow.matchTicketRow(w, row('M-A') + '\n起動札：M-B｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ'), 'reject:起動札の行が無い');
-  assert.equal(flow.matchTicketRow(w, '起動札：M-A｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ\n本文'), 'ok');
+  // 2026-12-08 の契約監査から、新方式 (strict) は最後の行のモネ宛てマークも要る (送り側と同じ)。
+  assert.equal(flow.matchTicketRow(w, '起動札：M-A｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ\n本文\n✉️【モネ】🤖'), 'ok');
+  assert.equal(flow.matchTicketRow(w, '起動札：M-A｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ\n本文'), 'reject:最後の行がモネ宛てのマークではない');
 });
 
 test('照合: from=constructor などでも落ちずに断る', () => {

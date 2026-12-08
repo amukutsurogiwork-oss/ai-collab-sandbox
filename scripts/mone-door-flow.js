@@ -27,7 +27,7 @@ const DRAIN_LIMIT = 3;
 function parseTicketLine(text) {
   const lines = String(text || '').split(/\r?\n/).filter(l => l.trim() !== '');
   if (lines.filter(l => l.includes('起動札：')).length !== 1) return null;
-  const head = lines[0] === '【回答原文】' ? lines[1] : lines[0];
+  const head = /^【(?:回答|発言)原文】$/.test(lines[0].trim()) ? lines[1] : lines[0];
   if (!head || !head.startsWith('起動札：')) return null;
   const f = Object.create(null);
   for (const part of head.split('｜')) {
@@ -41,13 +41,54 @@ function parseTicketLine(text) {
   return { ticket: f['起動札'], convId: f['会話ID'] || '', round: f['往復'] || '', from: f['発信元'] || '', to: f['宛先'] || '' };
 }
 
+// 名前付きマークの行 (送り側 NAMED_V1_MARK_LINE_ と同じ形)。
+const MARK_LINE = /^✉️【[^【】\r\n]{1,20}】🤖$/u;
+const MONE_MARK = '✉️【モネ】🤖';
+
+// 取消の行 (送り側 namedV1CancelHits_ と同じ決まり):
+//   取消：<札> / 取消：<会話ID> (会話全体) / 取消：<会話ID>｜往復：<n> (その往復だけ。別の往復は止めない)
+function cancelHits(line, t) {
+  const l = String(line);
+  if (l === `取消：${t.ticket}` || l.startsWith(`取消：${t.ticket}｜`)) return true;
+  const c = `取消：${t.convId}`;
+  if (l === c) return true;
+  if (!l.startsWith(`${c}｜`)) return false;
+  const m = /^｜往復：([1-9][0-9]{0,3})(?:｜|$)/.exec(l.slice(c.length));
+  return !m || m[1] === String(t.round);
+}
+
+// ほかの保存済みの行 (rows) と照らす: 取消・同じ会話ID/往復の別の札・同じ会話ID/往復の受領。無ければ null。
+function roundConflict(t, rows) {
+  const rec = `｜会話ID：${t.convId}｜往復：${t.round}`;
+  for (const text of (Array.isArray(rows) ? rows : [])) {
+    const lines = String(text || '').split(/\r?\n/);
+    if (lines.some(l => cancelHits(l, t))) return 'reject:取消された';
+    for (const l of lines) {
+      const o = /^起動札：([^｜]+)｜会話ID：([^｜]+)｜往復：([^｜]+)｜発信元：[^｜]+｜宛先：([^｜]+)$/.exec(l);
+      if (o && o[1] !== t.ticket && o[2] === t.convId && o[3] === t.round && o[4] === t.to) return 'reject:同じ会話ID・往復に別の札がある';
+      const r = /^受領：[^｜]+(｜.*)$/.exec(l);
+      if (r && (r[1] === rec || r[1].startsWith(`${rec}｜`))) return 'reject:同じ会話ID・往復はもう受領済み';
+    }
+  }
+  return null;
+}
+
 // 合図と受信ログの行を照らし合わせる。'ok' | 'legacy-mismatch' (strict でないときだけ) | 'reject:<理由>'
-function matchTicketRow(wake, rowText, { strict = true } = {}) {
+// rows: 受信ログの末尾のほかの行の本文 (任意)。渡すと、取消・別の札での二重・受領済みを送り側と同じ決まりで止める。
+function matchTicketRow(wake, rowText, { strict = true, rows } = {}) {
   const t = parseTicketLine(rowText);
   if (!wake || !t) return 'reject:起動札の行が無い';
   if (t.ticket !== wake.id) return 'reject:札が違う';
   if (t.to !== 'モネ') return 'reject:宛先がモネではない';
   if (!t.convId || !t.round) return 'reject:会話IDか往復が無い';
+  if (strict) {
+    // 送り側と同じく、最後の行がモネ宛てのマーク1つだけの行しか受けない (本人向けの表示・引用・ほかの宛先を取り違えない)。
+    const body = String(rowText || '').split(/\r?\n/).filter(l => l.trim() !== '');
+    if ((body[body.length - 1] || '').trim() !== MONE_MARK) return 'reject:最後の行がモネ宛てのマークではない';
+    if (body.filter(l => MARK_LINE.test(l.trim())).length !== 1) return 'reject:名前付きマークが2つ以上';
+  }
+  const conflict = roundConflict(t, rows);
+  if (conflict) return conflict;
   const allowed = Object.prototype.hasOwnProperty.call(SOURCE_MAP, wake.from) ? SOURCE_MAP[wake.from] : [];
   if (allowed.includes(t.from)) return 'ok';
   return strict ? 'reject:発信元が合わない' : 'legacy-mismatch';
@@ -191,5 +232,5 @@ async function main() {
   process.exitCode = 1;
 }
 
-module.exports = { SOURCE_MAP, DRAIN_LIMIT, parseTicketLine, matchTicketRow, sha256, buildReceipt, verifySaved, runClaim, ghDeps };
+module.exports = { SOURCE_MAP, DRAIN_LIMIT, MONE_MARK, parseTicketLine, cancelHits, roundConflict, matchTicketRow, sha256, buildReceipt, verifySaved, runClaim, ghDeps };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });

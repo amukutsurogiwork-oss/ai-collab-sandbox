@@ -58,3 +58,47 @@ test('契約: 受領の行から会話ID・往復の受領済みを読む (送�
   const r = flow.buildReceipt({ wake: wake(), ticketRow: row(), result: '結果', now: new Date('2026-12-08T09:40:00Z') });
   assert.equal(flow.matchTicketRow(wake(), row(), { rows: [r.record.text] }), 'reject:同じ会話ID・往復はもう受領済み');
 });
+
+// ---- 2026-12-08 本番読み合いの回帰 (AMANELIA-LIVE-PEER-REGRESSION-20261208-01): 受領は、その受け手の分だけを止める ----
+// 送り側 namedV1ReceiptStop_ と同じ決まり。札の種類 (M- / D-) が受け手を表し、行の名義 (AI名) がその受け手であること。
+const PEER = 'AMANELIA-LIVE-PEER-READ-20261208-01';
+const pRow = (t = M) => row({ t, conv: PEER, round: '1' });
+const pRec = (t, extra = '｜通知元：github-comment-1') => `【回答原文】\n受領：${t}｜会話ID：${PEER}｜往復：1${extra}\n結果`;
+
+test('回帰: アムドットの受領 (D札) が先にあっても、同じ会話ID・往復のモネ宛ては受ける (順序逆)', () => {
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [{ aiName: 'アムドット (amu.)', text: pRec('D-MLHQ1ZY47HEW') }] }), 'ok');
+  // 名義が分からない (本文だけ) でも、D札の受領はモネの受領ではない
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [pRec('D-MLHQ1ZY47HEW')] }), 'ok');
+});
+
+test('回帰: モネ自身の別の札の受領があれば止まる (本文だけで名義が分からないときも止める)', () => {
+  const mine = pRec(M2, '｜発信元：Claude (モネ)｜宛先：アムChat');
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [{ aiName: 'Claude (モネ)', text: mine }] }), 'reject:同じ会話ID・往復はもう受領済み');
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [mine] }), 'reject:同じ会話ID・往復はもう受領済み');
+});
+
+test('回帰: モネの受領をほかの名義が書いていたら、本物とも偽物とも決めずに止める', () => {
+  const fake = pRec(M2, '｜発信元：Claude (モネ)｜宛先：アムChat');
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [{ aiName: 'アムChat', text: fake }] }), 'reject:モネの受領がほかの名義で書かれている');
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [{ aiName: 'アムドット (amu.)', text: fake }] }), 'reject:モネの受領がほかの名義で書かれている');
+});
+
+test('回帰: 受け手の分からない受領・形の崩れた受領 (この会話ID・往復) は止める。別の往復は今までどおり見ない', () => {
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [pRec('W-0123456789AB')] }), 'reject:受領の照合ができない');
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [`受領： ${M2}｜会話ID：${PEER}｜往復：1\n結果`] }), 'reject:受領の照合ができない');
+  assert.equal(flow.matchTicketRow(wake(), pRow(), { rows: [`受領：W-0123456789AB｜会話ID：${PEER}｜往復：2`] }), 'ok');
+});
+
+test('回帰: 1886→1888→1890 相当の流れを、受け側から見て通す', () => {
+  // 1886: アムChat → モネ (M札)。ほかの行がまだ無い → ok
+  const ask = pRow('M-5E8B2D7A4C91');
+  assert.equal(flow.matchTicketRow(wake('M-5E8B2D7A4C91'), ask, { rows: [] }), 'ok');
+  // 1888: モネ → アムドット の依頼 (D札、宛先アムドット) は、モネ宛ての同じ往復の「別の札」ではない
+  const toDot = `【回答原文】\n起動札：D-MLHQ1ZY47HEW｜会話ID：${PEER}｜往復：1｜発信元：Claude (モネ)｜宛先：アムドット\n種別：技術相談\n✉️【アムD】🤖`;
+  assert.equal(flow.matchTicketRow(wake('M-5E8B2D7A4C91'), ask, { rows: [{ aiName: 'Claude (モネ)', text: toDot }] }), 'ok');
+  // 1889: モネの受領の形 (buildReceipt) は、同じ往復のモネ宛ての2回目を止める
+  const r = flow.buildReceipt({ wake: wake('M-5E8B2D7A4C91'), ticketRow: ask, result: '結果', now: new Date('2026-12-08T09:47:42Z') });
+  assert.equal(flow.matchTicketRow(wake(M2), pRow(M2), { rows: [{ aiName: r.record.aiName, text: r.record.text }] }), 'reject:同じ会話ID・往復はもう受領済み');
+  // 1890: アムドットの受領 (D札) は、モネ宛てを止めない
+  assert.equal(flow.matchTicketRow(wake('M-5E8B2D7A4C91'), ask, { rows: [{ aiName: 'Claude (モネ)', text: toDot }, { aiName: 'アムドット (amu.)', text: pRec('D-MLHQ1ZY47HEW') }] }), 'ok');
+});

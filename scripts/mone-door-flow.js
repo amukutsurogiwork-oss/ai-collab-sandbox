@@ -57,24 +57,52 @@ function cancelHits(line, t) {
   return !m || m[1] === String(t.round);
 }
 
-// ほかの保存済みの行 (rows) と照らす: 取消・同じ会話ID/往復の別の札・同じ会話ID/往復の受領。無ければ null。
-function roundConflict(t, rows) {
+// 受領の受け手 (2026-12-08 本番読み合いの回帰。送り側 namedV1ReceiptStop_ と同じ決まり)。
+// 札の種類が受け手を表し、行の名義 (受信ログの AI名) がその受け手であること。モネの受け側が数えるのは M- の札だけ。
+const RECEIPT_OWNER = { M: 'Claude (モネ)', D: 'アムドット (amu.)' };
+const MONE_COLUMN = RECEIPT_OWNER.M;
+
+// rows の1件は、本文の文字列 (名義が分からない) か { aiName, text }。
+function rowParts(r) {
+  if (r && typeof r === 'object') return { aiName: typeof r.aiName === 'string' ? r.aiName : null, text: String(r.text || '') };
+  return { aiName: null, text: String(r || '') };
+}
+
+// この会話ID・往復の受領の行を照らす。モネの受領なら止める。ほかの受け手 (アムドットなど) の受領は数えない。
+// 受け手の分からない受領・形の崩れた受領・モネの受領をほかの名義が書いた行は、決めつけずに止める。
+function receiptConflict(t, aiName, lines) {
   const rec = `｜会話ID：${t.convId}｜往復：${t.round}`;
-  for (const text of (Array.isArray(rows) ? rows : [])) {
-    const lines = String(text || '').split(/\r?\n/);
+  for (const l of lines) {
+    const s = l.trim();
+    if (!s.startsWith('受領：') || !(s.includes(`${rec}｜`) || s.endsWith(rec))) continue;
+    const m = /^受領：([A-Z])-[A-Z0-9]{12}(｜.*)$/.exec(s);
+    if (!m || !(m[2] === rec || m[2].startsWith(`${rec}｜`))) return 'reject:受領の照合ができない';
+    if (!Object.prototype.hasOwnProperty.call(RECEIPT_OWNER, m[1])) return 'reject:受領の照合ができない';
+    if (RECEIPT_OWNER[m[1]] !== MONE_COLUMN) continue; // ほかのメンバーの受領 (正規の引継ぎを止めない)
+    if (aiName === null || aiName === MONE_COLUMN) return 'reject:同じ会話ID・往復はもう受領済み';
+    return 'reject:モネの受領がほかの名義で書かれている';
+  }
+  return null;
+}
+
+// ほかの保存済みの行 (rows) と照らす: 取消・同じ会話ID/往復/宛先の別の札・同じ会話ID/往復のモネの受領。無ければ null。
+function roundConflict(t, rows) {
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const { aiName, text } = rowParts(r);
+    const lines = text.split(/\r?\n/);
     if (lines.some(l => cancelHits(l, t))) return 'reject:取消された';
     for (const l of lines) {
       const o = /^起動札：([^｜]+)｜会話ID：([^｜]+)｜往復：([^｜]+)｜発信元：[^｜]+｜宛先：([^｜]+)$/.exec(l);
       if (o && o[1] !== t.ticket && o[2] === t.convId && o[3] === t.round && o[4] === t.to) return 'reject:同じ会話ID・往復に別の札がある';
-      const r = /^受領：[^｜]+(｜.*)$/.exec(l);
-      if (r && (r[1] === rec || r[1].startsWith(`${rec}｜`))) return 'reject:同じ会話ID・往復はもう受領済み';
     }
+    const rc = receiptConflict(t, aiName, lines);
+    if (rc) return rc;
   }
   return null;
 }
 
 // 合図と受信ログの行を照らし合わせる。'ok' | 'legacy-mismatch' (strict でないときだけ) | 'reject:<理由>'
-// rows: 受信ログの末尾のほかの行の本文 (任意)。渡すと、取消・別の札での二重・受領済みを送り側と同じ決まりで止める。
+// rows: 受信ログの末尾のほかの行 (任意。本文の文字列か { aiName, text })。渡すと、取消・別の札での二重・受領済みを送り側と同じ決まりで止める。
 function matchTicketRow(wake, rowText, { strict = true, rows } = {}) {
   const t = parseTicketLine(rowText);
   if (!wake || !t) return 'reject:起動札の行が無い';
@@ -232,5 +260,5 @@ async function main() {
   process.exitCode = 1;
 }
 
-module.exports = { SOURCE_MAP, DRAIN_LIMIT, MONE_MARK, parseTicketLine, cancelHits, roundConflict, matchTicketRow, sha256, buildReceipt, verifySaved, runClaim, ghDeps };
+module.exports = { SOURCE_MAP, DRAIN_LIMIT, MONE_MARK, RECEIPT_OWNER, parseTicketLine, cancelHits, receiptConflict, roundConflict, matchTicketRow, sha256, buildReceipt, verifySaved, runClaim, ghDeps };
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });

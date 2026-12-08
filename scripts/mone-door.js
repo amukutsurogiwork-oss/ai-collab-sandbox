@@ -63,9 +63,9 @@ function pickNextWake(comments, { owner, cutoverId = 0, cancelled = [], received
   for (const c of list) {
     const w = parseWake(c.body);
     if (!w) continue;
+    if (Number(c.id) <= Number(cutoverId)) continue; // 切り替え前は見ない (同じ札の判定にも数えない)
     if (seen.has(w.id)) continue; // 同じ札の2回目は飛ばす
     seen.add(w.id);
-    if (Number(c.id) <= Number(cutoverId)) continue;
     if (cancelled.includes(w.id)) continue;
     if (received.includes(w.id)) continue; // 受信ログで受領済み (旧方式などで処理済み) は二重にしない
     if (isReserved(c, owner)) continue;
@@ -165,7 +165,9 @@ function makeReserve({ repo, token, base = 'https://api.github.com' }) {
 async function main() {
   // 起きたモネ用: gh api ... --paginate --slurp の結果を標準入力で受け取り、一番新しい合図を出す。
   if (process.argv[2] === 'latest') {
-    const w = pickLatestWake(JSON.parse(require('fs').readFileSync(0, 'utf8') || '[]'));
+    // 切り戻し時の重複防止: DOOR_RECEIVED (受領済みの札、カンマ区切り) と DOOR_OWNER があれば使う。無ければ今までどおり。
+    const w = pickLatestWake(JSON.parse(require('fs').readFileSync(0, 'utf8') || '[]'),
+      { owner: process.env.DOOR_OWNER || undefined, received: parseCancelled(process.env.DOOR_RECEIVED) });
     console.log(w ? `合図: from=${w.from} id=${w.id} at=${w.at}` : '合図は見つかりませんでした。');
     if (!w) process.exitCode = 1;
     return;
@@ -175,7 +177,7 @@ async function main() {
     if (!process.env.DOOR_OWNER) throw new Error('DOOR_OWNER が未設定です');
     const w = pickNextWake(JSON.parse(require('fs').readFileSync(0, 'utf8') || '[]'),
       { owner: process.env.DOOR_OWNER, cutoverId: requireCutover(process.env.DOOR_CUTOVER_ID),
-        cancelled: parseCancelled(process.env.DOOR_CANCELLED) });
+        cancelled: parseCancelled(process.env.DOOR_CANCELLED), received: parseCancelled(process.env.DOOR_RECEIVED) });
     console.log(w ? `次の合図: from=${w.from} id=${w.id} comment=${w.commentId}` : 'まだ予約されていない合図はありません。');
     if (!w) process.exitCode = 1;
     return;

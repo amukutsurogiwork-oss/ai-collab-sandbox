@@ -61,3 +61,20 @@ test('新旧の同じ試験ID: 旧が処理して受領済みなら、新 (next 
   const r = await door.claimNext(cs, { owner: O, cutoverId: CUT, received: ['T-SAME'] }, async id => { called.push(id); return 201; });
   assert.deepEqual([r.state, r.wake.id, called], ['mine', 'T-NEW', [102]]);
 });
+
+test('切り替え前に1回目がある札を、切り替え後に書き直したら拾う (黙って捨てない)', () => {
+  const cs = [c(99, 'A'), c(101, 'A')];
+  assert.equal(door.pickNextWake(cs, { owner: O, cutoverId: CUT }).commentId, 101);
+  assert.deepEqual(door.findPending(cs, { owner: O, cutoverId: CUT }).map(w => w.commentId), [101]);
+});
+
+test('CLI: DOOR_RECEIVED が latest と next の両方に効く (切り戻し・切り替えの二重実行を防ぐ)', () => {
+  const { execFileSync } = require('node:child_process');
+  const path = require('node:path');
+  const run = (cmd, env) => { try { return execFileSync('node', [path.join(__dirname, '../scripts/mone-door.js'), cmd], { input: JSON.stringify([c(101, 'A'), c(102, 'B', { reservedBy: [O] })]), env: { ...process.env, ...env }, encoding: 'utf8' }); } catch (e) { return e.stdout; } };
+  assert.match(run('latest', {}), /id=B/); // 互換: 何も渡さなければ今までどおり
+  assert.match(run('latest', { DOOR_OWNER: O }), /id=A/);
+  assert.match(run('latest', { DOOR_OWNER: O, DOOR_RECEIVED: 'A' }), /見つかりません/);
+  assert.match(run('next', { DOOR_OWNER: O, DOOR_CUTOVER_ID: '100', DOOR_RECEIVED: 'A' }), /ありません/);
+  assert.match(run('next', { DOOR_OWNER: O, DOOR_CUTOVER_ID: '100' }), /id=A/);
+});

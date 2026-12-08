@@ -132,3 +132,36 @@ test('受領の記録と保存の証明: recordId・新しい保存・本文全�
   assert.equal(flow.verifySaved(sent, null).ok, false); // 読み戻せない = 検索未完了 (不存在とはしない)
   assert.throws(() => flow.buildReceipt({ wake: { from: 'amu', id: 'M-B' }, ticketRow: row('M-A'), result: 'x' }), /合いません/);
 });
+
+// ---- 独立レビューの指摘の再現 (直す前は失敗) ----
+test('保存の証明: revision が無い・0・null・2 は新しい保存と認めない', () => {
+  const sent = flow.buildReceipt({ wake: { from: 'amu', id: 'M-A' }, ticketRow: row('M-A'), result: 'r' });
+  const base = { recordId: sent.record.recordId, text: sent.record.text };
+  for (const rv of [undefined, 0, null, 2]) assert.equal(flow.verifySaved(sent, { ...base, revision: rv }).ok, false, String(rv));
+});
+
+test('照合: 同じ欄が2回・本文の中の引用・起動札の行が2つは受けない', () => {
+  const w = { from: 'amu', id: 'M-A' };
+  assert.equal(flow.matchTicketRow(w, '起動札：M-A｜会話ID：C｜往復：1｜発信元：アムChat｜宛先：モネ｜発信元：アムドット'), 'reject:起動札の行が無い');
+  assert.equal(flow.matchTicketRow(w, '【回答原文】\nアムChat の本文\n  起動札：M-A｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ'), 'reject:起動札の行が無い');
+  assert.equal(flow.matchTicketRow(w, row('M-A') + '\n起動札：M-B｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ'), 'reject:起動札の行が無い');
+  assert.equal(flow.matchTicketRow(w, '起動札：M-A｜会話ID：C｜往復：1｜発信元：アムドット｜宛先：モネ\n本文'), 'ok');
+});
+
+test('照合: from=constructor などでも落ちずに断る', () => {
+  for (const f of ['constructor', '__proto__', 'toString']) assert.equal(flow.matchTicketRow({ from: f, id: 'M-A' }, row('M-A')), 'reject:発信元が合わない');
+});
+
+test('切り替え前に出た札が後でもう一度出ても取らない (受領の一覧が空でも)。報告には出す', async () => {
+  const d = fake({ comments: [cm(90, 't0', 'M-A'), cm(101, 't1', 'M-A')] });
+  const r = await flow.runClaim(d, { owner: O, cutoverId: CUT });
+  assert.equal(r.state, 'none'); assert.deepEqual(r.precutover, ['M-A']); assert.equal(d.calls.reserve, 0);
+});
+
+test('予約が 200 だった合図は、残りの報告に戻らない', async () => {
+  const d = fake({ comments: [cm(101, 't1', 'M-A'), cm(102, 't2', 'M-B'), cm(103, 't3', 'M-C')] });
+  const real = d.reserve;
+  d.reserve = async id => (id === 101 ? 200 : real(id));
+  const r = await flow.runClaim(d, { owner: O, cutoverId: CUT });
+  assert.equal(r.state, 'go'); assert.equal(r.wake.id, 'M-B'); assert.deepEqual(r.pending.map(w => w.id), ['M-C']);
+});

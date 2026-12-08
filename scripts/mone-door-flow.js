@@ -21,20 +21,24 @@ const SOURCE_MAP = { amu: ['アムドット', 'amudot', 'AMUDOT', 'amu.'], 'ア�
 // 1回の起動で続けて受け取る上限 (起動が1回しか届かないときの残りを減らす。無条件には続けない)。
 const DRAIN_LIMIT = 3;
 
-// 受信ログの本文から、独立した「起動札：」の行を読む。無ければ null。
+// 受信ログの本文から、起動札の行を読む。無い・形が違うときは null。
+// 取り違え防止: 起動札の行は先頭 (「【回答原文】」の見出しがあればその次) の1行だけを認める。
+// 本文の中で別の札の行を引用していても、それは使わない。起動札の行が2つ以上・同じ欄が2回あれば受けない。
 function parseTicketLine(text) {
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line.startsWith('起動札：')) continue;
-    const f = {};
-    for (const part of line.split('｜')) {
-      const m = part.match(/^([^：]+)：(.*)$/);
-      if (m) f[m[1].trim()] = m[2].trim();
-    }
-    if (!f['起動札']) return null;
-    return { ticket: f['起動札'], convId: f['会話ID'] || '', round: f['往復'] || '', from: f['発信元'] || '', to: f['宛先'] || '' };
+  const lines = String(text || '').split(/\r?\n/).filter(l => l.trim() !== '');
+  if (lines.filter(l => l.includes('起動札：')).length !== 1) return null;
+  const head = lines[0] === '【回答原文】' ? lines[1] : lines[0];
+  if (!head || !head.startsWith('起動札：')) return null;
+  const f = Object.create(null);
+  for (const part of head.split('｜')) {
+    const m = part.match(/^([^：]+)：(.*)$/);
+    if (!m) return null;
+    const k = m[1].trim();
+    if (k in f) return null; // 同じ欄が2回
+    f[k] = m[2].trim();
   }
-  return null;
+  if (!f['起動札']) return null;
+  return { ticket: f['起動札'], convId: f['会話ID'] || '', round: f['往復'] || '', from: f['発信元'] || '', to: f['宛先'] || '' };
 }
 
 // 合図と受信ログの行を照らし合わせる。'ok' | 'legacy-mismatch' (strict でないときだけ) | 'reject:<理由>'
@@ -44,7 +48,7 @@ function matchTicketRow(wake, rowText, { strict = true } = {}) {
   if (t.ticket !== wake.id) return 'reject:札が違う';
   if (t.to !== 'モネ') return 'reject:宛先がモネではない';
   if (!t.convId || !t.round) return 'reject:会話IDか往復が無い';
-  const allowed = SOURCE_MAP[wake.from] || [];
+  const allowed = Object.prototype.hasOwnProperty.call(SOURCE_MAP, wake.from) ? SOURCE_MAP[wake.from] : [];
   if (allowed.includes(t.from)) return 'ok';
   return strict ? 'reject:発信元が合わない' : 'legacy-mismatch';
 }
@@ -67,7 +71,7 @@ function verifySaved(sent, saved) {
   const reasons = [];
   if (!saved) return { ok: false, reasons: ['読み戻せない (検索未完了。不存在とはしない)'] };
   if (saved.recordId !== sent.record.recordId) reasons.push('recordId が違う');
-  if (Number(saved.revision || 1) !== 1) reasons.push('新しい保存ではない (revision が 1 でない)');
+  if (saved.revision !== 1 && saved.revision !== '1') reasons.push('新しい保存ではない (revision が 1 でない)');
   if (sha256(saved.text) !== sent.sha256) reasons.push('本文の SHA-256 が違う');
   const t = String(saved.text || '').split(/\r?\n/)[0];
   if (!t.startsWith(`受領：${sent.ticket}｜`)) reasons.push('受領の行 (札) が合わない');
@@ -85,8 +89,12 @@ async function runClaim(deps, { owner, cutoverId, dryRun = false } = {}) {
   let comments;
   try { comments = await deps.listComments(); } catch (e) { return { state: 'unknown', step: 'comments' }; }
   const work = [];
+  const before = new Set(); // 切り替え点より前に出た札 (旧方式で扱った分)
   for (const c of (Array.isArray(comments) ? comments.flat() : [])) {
-    if (!c || c.author_association !== 'OWNER' || Number(c.id) <= cutoverId || !door.parseWake(c.body)) continue;
+    if (!c || c.author_association !== 'OWNER') continue;
+    const pw = door.parseWake(c.body);
+    if (!pw) continue;
+    if (Number(c.id) <= cutoverId) { before.add(pw.id); continue; }
     let who;
     try { who = await deps.listReactors(c.id); } catch (e) { return { state: 'unknown', step: 'reactions', commentId: c.id }; }
     // 持ち主の名義の印だけを予約に数える (ほかの人の印では予約にならない)。
@@ -96,23 +104,31 @@ async function runClaim(deps, { owner, cutoverId, dryRun = false } = {}) {
 
   let received, cancelled;
   try { received = await deps.readReceived(); cancelled = await deps.readCancelled(); } catch (e) { return { state: 'unknown', step: 'log' }; }
-  const opts = { owner, cutoverId, cancelled, received };
+  // 切り替え前に出た札が後でもう一度出ても、取らない (二重実行の防止)。黙って捨てず、報告に出す。
+  const precutover = [...new Set(work.map(c => door.parseWake(c.body).id).filter(id => before.has(id) && !(received || []).includes(id)))];
+  const opts = { owner, cutoverId, cancelled, received: [...(received || []), ...before] };
 
   if (dryRun) {
     const pending = door.findPending(work, opts);
-    return { state: 'dry', next: pending[0] || null, pending };
+    return { state: 'dry', next: pending[0] || null, pending, precutover };
   }
 
-  const r = await door.claimNext(work, opts, deps.reserve);
-  if (r.state !== 'mine') return r;
+  // 200 (もう誰かが取っていた) の合図は、残りの報告に戻さないよう、ここでも予約済みにする。
+  const reserve = async id => {
+    const st = await deps.reserve(id);
+    if (st === 200) { const c = work.find(x => x.id === id); if (c) c.reservedBy.push(owner); }
+    return st;
+  };
+  const r = await door.claimNext(work, opts, reserve);
+  if (r.state !== 'mine') return { ...r, precutover };
 
   // 取れたあと、実行の直前に取消を読み直す。
   let latest;
   try { latest = await deps.readCancelled(); } catch (e) { return { state: 'unknown', step: 'recheck', wake: r.wake }; }
-  if (door.recheckCancelled(r.wake, latest) === 'cancelled') return { state: 'cancelled', wake: r.wake };
+  if (door.recheckCancelled(r.wake, latest) === 'cancelled') return { state: 'cancelled', wake: r.wake, precutover };
 
   const rest = work.map(c => (c.id === r.wake.commentId ? { ...c, reservedBy: [...c.reservedBy, owner] } : c));
-  return { state: 'go', wake: r.wake, pending: door.findPending(rest, opts) };
+  return { state: 'go', wake: r.wake, pending: door.findPending(rest, opts), precutover };
 }
 
 // ---- 本物の外の世界 (gh api を使う。鍵はコマンドに出さない) ----
@@ -161,7 +177,7 @@ async function main() {
       cancelledFile: process.env.DOOR_CANCELLED_FILE, received: door.parseCancelled(process.env.DOOR_RECEIVED) });
     const r = await runClaim(deps, { owner: process.env.DOOR_OWNER, cutoverId: process.env.DOOR_CUTOVER_ID, dryRun });
     const w = r.wake || r.next;
-    console.log(`状態: ${r.state}${w ? ` from=${w.from} id=${w.id} comment=${w.commentId}` : ''}${r.step ? ` (止まった所: ${r.step})` : ''}${r.pending ? ` 残り: ${r.pending.length}` : ''}`);
+    console.log(`状態: ${r.state}${w ? ` from=${w.from} id=${w.id} comment=${w.commentId}` : ''}${r.step ? ` (止まった所: ${r.step})` : ''}${r.pending ? ` 残り: ${r.pending.length}` : ''}${r.precutover && r.precutover.length ? ` 切り替え前と同じ札 (取らない): ${r.precutover.length}` : ''}`);
     if (r.state !== 'go' && r.state !== 'dry') process.exitCode = 1;
     return;
   }

@@ -1,0 +1,179 @@
+'use strict';
+// モネの扉 (案): 起きたモネの受け取りを、一続きの流れにする (独立レビュー (3) の直し)。
+//   名義の確認 → 印から予約を作る → claimNext → 取消の読み直し → (モネが実行) → 受領の記録 → 保存の照合
+// 順番を手順書に頼らず、runClaim の中で固定する。どこかで分からなくなったら止める (やり直さない)。
+//
+// 送り側の契約 (受け側から見た要求。送り側の非公開の作りそのものは、ここに書かない):
+//   - モネ宛ての合図を自動で書くのは、発信元アムドット (from=amu) の行だけ。
+//   - 受信ログの「起動札：〈札〉｜会話ID：…｜往復：…｜発信元：…｜宛先：モネ」の独立した1行と、合図の id・from が合うこと。
+//   - 保存の証明は、新しい保存 (revision 1)・本文全体の SHA-256・recordId・札の一致。
+// 発信元が合わない行 (例: 合図は from=amu、行はアムChat) は、新方式では受けない (名前を取り違えて受けない)。
+// 旧方式 (今の手動の起こし方) との互換のため、strict を外すと「legacy-mismatch」として報告だけ返す。
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const fs = require('fs');
+const door = require('./mone-door');
+const log = require('./amanelia-log');
+
+// 合図の from と、受信ログの発信元の対応 (新方式)。ここに無い組み合わせは受けない。
+// アムChat が書く合図は from=アムChat とする (from=amu を名乗らない。アムドットと取り違えないため)。
+const SOURCE_MAP = { amu: ['アムドット', 'amudot', 'AMUDOT', 'amu.'], 'アムChat': ['アムChat'] };
+// 1回の起動で続けて受け取る上限 (起動が1回しか届かないときの残りを減らす。無条件には続けない)。
+const DRAIN_LIMIT = 3;
+
+// 受信ログの本文から、独立した「起動札：」の行を読む。無ければ null。
+function parseTicketLine(text) {
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith('起動札：')) continue;
+    const f = {};
+    for (const part of line.split('｜')) {
+      const m = part.match(/^([^：]+)：(.*)$/);
+      if (m) f[m[1].trim()] = m[2].trim();
+    }
+    if (!f['起動札']) return null;
+    return { ticket: f['起動札'], convId: f['会話ID'] || '', round: f['往復'] || '', from: f['発信元'] || '', to: f['宛先'] || '' };
+  }
+  return null;
+}
+
+// 合図と受信ログの行を照らし合わせる。'ok' | 'legacy-mismatch' (strict でないときだけ) | 'reject:<理由>'
+function matchTicketRow(wake, rowText, { strict = true } = {}) {
+  const t = parseTicketLine(rowText);
+  if (!wake || !t) return 'reject:起動札の行が無い';
+  if (t.ticket !== wake.id) return 'reject:札が違う';
+  if (t.to !== 'モネ') return 'reject:宛先がモネではない';
+  if (!t.convId || !t.round) return 'reject:会話IDか往復が無い';
+  const allowed = SOURCE_MAP[wake.from] || [];
+  if (allowed.includes(t.from)) return 'ok';
+  return strict ? 'reject:発信元が合わない' : 'legacy-mismatch';
+}
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
+}
+
+// 受領の記録を作る。1行目に受領の行を置き、札・会話ID・往復で元の行とつなぐ。
+function buildReceipt({ wake, ticketRow, result, now = new Date() }) {
+  const t = parseTicketLine(ticketRow);
+  if (!t || t.ticket !== wake.id) throw new Error('起動札の行が合図と合いません');
+  const text = `受領：${wake.id}｜会話ID：${t.convId}｜往復：${t.round}｜発信元：Claude (モネ)｜宛先：${t.from}\n${String(result || '').trim()}`;
+  const record = log.buildRecord({ wakeId: wake.id, text, now, kind: 'door' });
+  return { record, sha256: sha256(record.text), ticket: wake.id };
+}
+
+// 保存の照合: 受信ログから読み戻した行が、送った記録と同じか。
+function verifySaved(sent, saved) {
+  const reasons = [];
+  if (!saved) return { ok: false, reasons: ['読み戻せない (検索未完了。不存在とはしない)'] };
+  if (saved.recordId !== sent.record.recordId) reasons.push('recordId が違う');
+  if (Number(saved.revision || 1) !== 1) reasons.push('新しい保存ではない (revision が 1 でない)');
+  if (sha256(saved.text) !== sent.sha256) reasons.push('本文の SHA-256 が違う');
+  const t = String(saved.text || '').split(/\r?\n/)[0];
+  if (!t.startsWith(`受領：${sent.ticket}｜`)) reasons.push('受領の行 (札) が合わない');
+  return { ok: reasons.length === 0, reasons };
+}
+
+// 一続きの受け取り。deps は外の世界 (GitHub・受信ログ) を差し替えられるようにする。
+//   getLogin() / listComments() / listReactors(commentId) / reserve(commentId) / readCancelled() / readReceived()
+async function runClaim(deps, { owner, cutoverId, dryRun = false } = {}) {
+  cutoverId = door.requireCutover(cutoverId);
+  let login;
+  try { login = await deps.getLogin(); } catch (e) { return { state: 'unknown', step: 'login' }; }
+  door.requireSameReserver(login, owner); // 違えば投げる (止める)
+
+  let comments;
+  try { comments = await deps.listComments(); } catch (e) { return { state: 'unknown', step: 'comments' }; }
+  const work = [];
+  for (const c of (Array.isArray(comments) ? comments.flat() : [])) {
+    if (!c || c.author_association !== 'OWNER' || Number(c.id) <= cutoverId || !door.parseWake(c.body)) continue;
+    let who;
+    try { who = await deps.listReactors(c.id); } catch (e) { return { state: 'unknown', step: 'reactions', commentId: c.id }; }
+    // 持ち主の名義の印だけを予約に数える (ほかの人の印では予約にならない)。
+    work.push({ id: c.id, created_at: c.created_at, author_association: c.author_association, body: c.body,
+      reservedBy: (Array.isArray(who) ? who : []).filter(x => x === owner) });
+  }
+
+  let received, cancelled;
+  try { received = await deps.readReceived(); cancelled = await deps.readCancelled(); } catch (e) { return { state: 'unknown', step: 'log' }; }
+  const opts = { owner, cutoverId, cancelled, received };
+
+  if (dryRun) {
+    const pending = door.findPending(work, opts);
+    return { state: 'dry', next: pending[0] || null, pending };
+  }
+
+  const r = await door.claimNext(work, opts, deps.reserve);
+  if (r.state !== 'mine') return r;
+
+  // 取れたあと、実行の直前に取消を読み直す。
+  let latest;
+  try { latest = await deps.readCancelled(); } catch (e) { return { state: 'unknown', step: 'recheck', wake: r.wake }; }
+  if (door.recheckCancelled(r.wake, latest) === 'cancelled') return { state: 'cancelled', wake: r.wake };
+
+  const rest = work.map(c => (c.id === r.wake.commentId ? { ...c, reservedBy: [...c.reservedBy, owner] } : c));
+  return { state: 'go', wake: r.wake, pending: door.findPending(rest, opts) };
+}
+
+// ---- 本物の外の世界 (gh api を使う。鍵はコマンドに出さない) ----
+function gh(args) {
+  return new Promise((resolve, reject) => {
+    execFile('gh', ['api', ...args], { maxBuffer: 1 << 24 }, (err, stdout) => {
+      if (err) return reject(new Error('gh api に失敗しました'));
+      resolve(String(stdout));
+    });
+  });
+}
+
+async function ghPaged(path) {
+  const out = [];
+  for (let page = 1; page <= 50; page++) {
+    const sep = path.includes('?') ? '&' : '?';
+    const list = JSON.parse(await gh([`${path}${sep}per_page=100&page=${page}`]));
+    out.push(...list);
+    if (list.length < 100) return out;
+  }
+  throw new Error('ページが多すぎます (取得未完了)');
+}
+
+function ghDeps({ repo, issue, cancelledFile, received }) {
+  const readList = () => (cancelledFile ? door.parseCancelled(fs.readFileSync(cancelledFile, 'utf8').replace(/\s+/g, ',')) : []);
+  return {
+    getLogin: async () => JSON.parse(await gh(['user'])).login,
+    listComments: () => ghPaged(`repos/${repo}/issues/${issue}/comments`),
+    listReactors: async id => (await ghPaged(`repos/${repo}/issues/comments/${id}/reactions?content=${door.RESERVE_MARK}`)).map(x => x.user && x.user.login),
+    reserve: async id => {
+      // gh api -i で状態番号を読む (201 = 自分が取れた / 200 = もう付いていた)
+      const raw = await gh(['-i', '-X', 'POST', `repos/${repo}/issues/comments/${id}/reactions`, '-f', `content=${door.RESERVE_MARK}`]);
+      const m = raw.match(/^HTTP\/[\d.]+\s+(\d{3})/m);
+      return m ? Number(m[1]) : undefined;
+    },
+    readCancelled: async () => readList(),
+    readReceived: async () => received,
+  };
+}
+
+async function main() {
+  const cmd = process.argv[2];
+  if (cmd === 'claim') {
+    const dryRun = process.argv.includes('--dry-run');
+    const deps = ghDeps({ repo: process.env.DOOR_REPO || 'amukutsurogiwork-oss/ai-collab-sandbox', issue: process.env.DOOR_ISSUE || '44',
+      cancelledFile: process.env.DOOR_CANCELLED_FILE, received: door.parseCancelled(process.env.DOOR_RECEIVED) });
+    const r = await runClaim(deps, { owner: process.env.DOOR_OWNER, cutoverId: process.env.DOOR_CUTOVER_ID, dryRun });
+    const w = r.wake || r.next;
+    console.log(`状態: ${r.state}${w ? ` from=${w.from} id=${w.id} comment=${w.commentId}` : ''}${r.step ? ` (止まった所: ${r.step})` : ''}${r.pending ? ` 残り: ${r.pending.length}` : ''}`);
+    if (r.state !== 'go' && r.state !== 'dry') process.exitCode = 1;
+    return;
+  }
+  if (cmd === 'match') {
+    // 入力: 合図 (from, id) と受信ログの本文ファイル。新方式は strict。--legacy で互換の報告。
+    const [, , , from, id, file] = process.argv;
+    console.log(matchTicketRow({ from, id }, fs.readFileSync(file, 'utf8'), { strict: !process.argv.includes('--legacy') }));
+    return;
+  }
+  console.log('使い方: node scripts/mone-door-flow.js claim [--dry-run] | match <from> <id> <本文のファイル> [--legacy]');
+  process.exitCode = 1;
+}
+
+module.exports = { SOURCE_MAP, DRAIN_LIMIT, parseTicketLine, matchTicketRow, sha256, buildReceipt, verifySaved, runClaim, ghDeps };
+if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
